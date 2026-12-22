@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+# aw | Tsubasa terminal menu
+aw_menu() {
+  set -u
+  set -o pipefail
+  umask 077
+  local home=/opt/anonway-tsubasa unit=anonway-tsubasa.service
+  local service="/etc/systemd/system/$unit" shortcut=/usr/local/bin/aw
+  local cyan='' green='' reset='' yellow='' state choice
+  if [[ -t 1 && -z ${NO_COLOR:-} ]]; then
+    cyan=$'\e[1;36m'; green=$'\e[1;32m'; yellow=$'\e[1;33m'; reset=$'\e[0m'
+  fi
+  ask() {
+    local answer
+    read -rp "$1 [y/N] " answer && [[ $answer == [yY] ]]
+  }
+  ipv4() {
+    local octet
+    [[ $1 =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
+    for octet in ${1//./ }; do (( 10#$octet <= 255 )) || return 1; done
+  }
+  status() {
+    if [[ ! -f $service ]]; then state='未安装'
+    elif systemctl is-active --quiet "$unit"; then state="${green}运行中${reset}"
+    else state="${yellow}未运行${reset}"; fi
+  }
+  show_menu() {
+    printf '\n%s  AW  /  Tsubasa     %s%s\n' "$cyan" "$state" "$reset"
+    printf '  ──────────────────────────────────────\n'
+    printf '  默认  UDP 15300    TCP 15301    Streams\n\n'
+    printf '  %s1%s  安装服务         %s2%s  显示节点链接\n' "$cyan" "$reset" "$cyan" "$reset"
+    printf '  %s3%s  手机扫码         %s4%s  运行状态\n' "$cyan" "$reset" "$cyan" "$reset"
+    printf '  5  启动或重启       6  停止服务\n'
+    printf '  7  最近日志         8  保存本地命令 aw\n'
+    printf '  0  退出\n  ──────────────────────────────────────\n'
+  }
+  save_menu() (
+    set -e
+    if [[ -e $shortcut || -L $shortcut ]]; then
+      grep -qxF '# aw | Tsubasa terminal menu' "$shortcut" || { echo '已有其他 aw 命令，未覆盖。'; exit 1; }
+    elif command -v aw >/dev/null; then
+      echo '已有其他 aw 命令，未覆盖。'; exit 1
+    fi
+    mkdir -p /usr/local/bin
+    tmp=$(mktemp /usr/local/bin/.aw.XXXXXX)
+    trap 'rm -f -- "$tmp"' EXIT
+    {
+      printf '%s\n' '#!/usr/bin/env bash' '# aw | Tsubasa terminal menu'
+      declare -f aw_menu
+      printf '%s\n' 'aw_menu "$@"'
+    } > "$tmp"
+    bash -n "$tmp"
+    chmod 755 "$tmp"
+    mv -fT "$tmp" "$shortcut"
+    echo '已保存。下次输入 aw 即可。'
+  )
+  node() (
+    set -e
+    [[ -r $home/password.env ]] || { echo '未找到节点，请先安装服务。'; exit 1; }
+    key=$(sed -n 's/^TSUBASA_PASSWORD=//p' "$home/password.env")
+    [[ $key =~ ^[A-Za-z0-9._~-]+$ ]] || { echo '密码格式不兼容，请检查 password.env。'; exit 1; }
+    name='HK-Tsubasa'
+    [[ ! -s $home/node-name ]] || name=$(<"$home/node-name")
+    [[ $name =~ ^[A-Za-z0-9._~-]+$ ]] || name=HK-Tsubasa
+    ip=$(ip -4 route get 1.1.1.1 | awk '{for(i=1;i<NF;i++) if($i=="src"){print $(i+1);exit}}') || ip=''
+    if [[ -n ${SSH_CONNECTION:-} ]]; then
+      read -r _ _ localip _ <<< "$SSH_CONNECTION"
+      if ipv4 "$localip"; then ip=$localip; fi
+    fi
+    read -rp "  VPS 公网 IPv4（回车使用 $ip） " addr
+    addr=${addr:-$ip}
+    ipv4 "$addr" || { echo 'IPv4 地址无效。'; exit 1; }
+    link="tsubasa://$key@$addr:15300#$name"
+    echo '  含节点密码，请勿截图分享。'
+    if [[ $1 == qr ]]; then
+      if ! command -v qrencode >/dev/null; then
+        ask '安装本地二维码工具 qrencode？' || exit 0
+        apt-get update -qq
+        apt-get install -y -qq qrencode
+      fi
+      printf %s "$link" | qrencode -t ANSIUTF8 -m 2
+    else
+      printf '\n%s\n\n' "$link"
+    fi
+  )
+  install_server() (
+    set -e
+    [[ $(uname -m) == x86_64 && -f /etc/debian_version ]] || { echo '安装仅支持 Debian / Ubuntu x86_64。'; exit 1; }
+    [[ -c /dev/net/tun ]] || { echo '请先在 VPS 面板启用 TUN。'; exit 1; }
+    [[ ! -e $service && ! -e $home/password.env && ! -e $home/tsubasa-tun ]] || { echo '检测到已有安装，已保留原服务。选 2 查看链接，选 8 保存菜单。'; exit 1; }
+    echo '将安装 Tsubasa 300.07，启用转发、NAT 和开机自启。'
+    echo '使用 10.9.0.0/24、UDP 15300、TCP 15301，不修改入站防火墙。'
+    ask '确认安装？' || exit 0
+    read -rp '节点名（英文、数字、点、横线或下划线，默认 HK-Tsubasa） ' label
+    label=${label:-HK-Tsubasa}
+    [[ $label =~ ^[A-Za-z0-9._~-]{1,48}$ ]] || { echo '节点名无效。'; exit 1; }
+    apt-get update -qq
+    apt-get install -y -qq curl ca-certificates iptables iproute2 openssl qrencode
+    udp=$(ss -H -lun 'sport = :15300')
+    tcp=$(ss -H -ltn 'sport = :15301')
+    [[ -z $udp$tcp ]] || { echo '端口已占用。'; exit 1; }
+    routes=$(ip -4 route show table all match 10.9.0.0/24; ip -4 route show table all root 10.9.0.0/24)
+    if grep -qvE '^(default |$)' <<< "$routes"; then echo '隧道网段与已有路由冲突。'; exit 1; fi
+    tmp=$(mktemp -d)
+    trap 'rm -f -- "$tmp/ts.tgz" "$tmp/tsubasa-tun" "$tmp/unit"; rmdir "$tmp"' EXIT
+    pkg=tsubasa-300.07-linux-amd64
+    curl -fLsS --retry 2 --connect-timeout 10 --max-time 150 -o "$tmp/ts.tgz" "https://github.com/AFK-in-RL/tsubasa/releases/download/v300.07/$pkg.tar.gz"
+    echo "e6cb9208af527d92427e191ebe1df085b7d8a20bbc3aaba981dbc5d6656bd20b  $tmp/ts.tgz" | sha256sum -c -
+    tar -xzf "$tmp/ts.tgz" -C "$tmp" --strip-components=1 "$pkg/tsubasa-tun"
+    key=$(openssl rand -hex 24)
+    install -d -m 700 "$home"
+    install -m 755 "$tmp/tsubasa-tun" "$home/tsubasa-tun"
+    printf 'TSUBASA_PASSWORD=%s\n' "$key" > "$home/password.env"
+    printf '%s\n' "$label" > "$home/node-name"
+    cat > "$tmp/unit" <<UNIT
+[Unit]
+Description=AnonWay Tsubasa
+After=network-online.target
+Wants=network-online.target
+[Service]
+EnvironmentFile=$home/password.env
+ExecStart=$home/tsubasa-tun -mode server -listen :15300 -tcp-listen :15301 -tun-addr 10.9.0.1/24 -gateway -streams
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=20s
+[Install]
+WantedBy=multi-user.target
+UNIT
+    install -m 644 "$tmp/unit" "$service"
+    systemctl daemon-reload
+    systemctl enable --now "$unit"
+    sleep 2
+    systemctl is-active --quiet "$unit" || { echo '启动失败，选 7 检查日志。'; exit 1; }
+    echo '服务已启动。'
+    save_menu || echo '未能保存本地菜单。'
+    node link
+  )
+  if [[ ${1:-} == --preview ]]; then state='菜单预览'; show_menu; return; fi
+  if (( EUID != 0 )) || [[ ! -d /run/systemd/system ]]; then echo '请在使用 systemd 的 Linux VPS 上以 root 运行。'; return 1; fi
+  [[ -t 0 ]] || exec </dev/tty || return 1
+  while true; do
+    status
+    show_menu
+    read -rp '  请选择 › ' choice || break
+    case "$choice" in
+      1) install_server ;;
+      2) node link ;;
+      3) node qr ;;
+      4) systemctl --no-pager status "$unit" -n 0; ss -lntu '( sport = :15300 or sport = :15301 )' ;;
+      5) if ask '启动或重启服务？现有连接会中断。'; then systemctl restart "$unit"; fi ;;
+      6) if ask '停止服务并断开连接？'; then systemctl stop "$unit"; fi ;;
+      7) journalctl -u "$unit" --no-pager -n 20 ;;
+      8) save_menu ;;
+      0|q) break ;;
+      *) echo '请输入 0 至 8。' ;;
+    esac
+    if (( $? != 0 )); then echo '  操作未完成，请查看上方提示。'; fi
+    read -rp '  回车返回菜单 ' _ || break
+  done
+}
+aw_menu "$@"
