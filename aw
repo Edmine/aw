@@ -27,11 +27,12 @@ aw_menu() {
   show_menu() {
     printf '\n%s  AW  /  Tsubasa     %s%s\n' "$cyan" "$state" "$reset"
     printf '  ──────────────────────────────────────\n'
-    printf '  默认  UDP 15300    TCP 15301    Streams\n\n'
+    printf '  默认  313.05    UDP 15300    Streams + Multi\n\n'
     printf '  %s1%s  安装服务         %s2%s  显示节点链接\n' "$cyan" "$reset" "$cyan" "$reset"
     printf '  %s3%s  手机扫码         %s4%s  运行状态\n' "$cyan" "$reset" "$cyan" "$reset"
     printf '  5  启动或重启       6  停止服务\n'
     printf '  7  最近日志         8  保存本地命令 aw\n'
+    printf '  9  升级 / 切换模式  10 回滚到升级前\n'
     printf '  0  退出\n  ──────────────────────────────────────\n'
   }
   save_menu() (
@@ -42,16 +43,16 @@ aw_menu() {
       echo '已有其他 aw 命令，未覆盖。'; exit 1
     fi
     mkdir -p /usr/local/bin
-    tmp=$(mktemp /usr/local/bin/.aw.XXXXXX)
+    tmp=$(mktemp /usr/local/bin/.aw.XXXXXX) || exit 1
     trap 'rm -f -- "$tmp"' EXIT
     {
       printf '%s\n' '#!/usr/bin/env bash' '# aw | Tsubasa terminal menu'
       declare -f aw_menu
       printf '%s\n' 'aw_menu "$@"'
     } > "$tmp"
-    bash -n "$tmp"
+    bash -n "$tmp" || exit 1
     chmod 755 "$tmp"
-    mv -fT "$tmp" "$shortcut"
+    mv -fT "$tmp" "$shortcut" || exit 1
     echo '已保存。下次输入 aw 即可。'
   )
   node() (
@@ -83,13 +84,80 @@ aw_menu() {
       printf '\n%s\n\n' "$link"
     fi
   )
+  fetch_release() {
+    local pkg=tsubasa-313.05-linux-amd64
+    curl -fLsS --retry 2 --connect-timeout 10 --max-time 150 -o "$tmp/ts.tgz" "https://github.com/AFK-in-RL/tsubasa/releases/download/v313.05/$pkg.tar.gz"
+    echo "1f933f51f209799c05dcd6e185f9537d0cee3c7579fdb1b1594e8083e575e0b9  $tmp/ts.tgz" | sha256sum -c -
+    tar -xzf "$tmp/ts.tgz" -C "$tmp" --strip-components=1 "$pkg/tsubasa-tun"
+    chmod 755 "$tmp/tsubasa-tun"
+    "$tmp/tsubasa-tun" -version | grep -F '313.05'
+  }
+  choose_transport() {
+    transport=udp
+    echo '默认 UDP。可选同时接收 Windows FakeTCP，需 TCP 15300 空闲及原始套接字权限，会使用防火墙规则。'
+    if ask '同时启用 FakeTCP？'; then
+      local busy
+      busy=$(ss -H -ltn 'sport = :15300')
+      [[ -z $busy ]] || { echo 'TCP 15300 已占用。'; exit 1; }
+      transport=auto
+    fi
+  }
+  apply_pair() {
+    local src=$1
+    systemctl stop "$unit" || return 1
+    install -m 755 "$src/tsubasa-tun" "$home/tsubasa-tun" || return 1
+    install -m 644 "$src/unit" "$service" || return 1
+    systemctl daemon-reload || return 1
+    systemctl start "$unit" || return 1
+    sleep 3
+    systemctl is-active --quiet "$unit" && ss -H -lun 'sport = :15300' | grep -q .
+  }
+  change_release() (
+    set -e
+    local tmp transport backup="$home/before-313" action=$1 current
+    [[ $(uname -m) == x86_64 && -x $home/tsubasa-tun && -f $service && -s $home/password.env ]] || { echo '未识别到现有 aw 服务。'; exit 1; }
+    exec 9>"$home/.aw.lock"
+    flock -n 9 || { echo '另一项升级正在运行。'; exit 1; }
+    current=$(grep '^ExecStart=' "$service")
+    [[ $current == "ExecStart=$home/tsubasa-tun -mode server -listen :15300 "* && $current == *" -gateway"* && $current == *" -streams"* ]] || { echo '非标准启动参数，保留现状。'; exit 1; }
+    tmp=$(mktemp -d)
+    trap 'rm -f -- "$tmp/ts.tgz" "$tmp/tsubasa-tun" "$tmp/unit" "$tmp/prev/tsubasa-tun" "$tmp/prev/unit"; rmdir "$tmp/prev" "$tmp" 2>/dev/null || true' EXIT
+    mkdir "$tmp/prev"
+    cp "$home/tsubasa-tun" "$tmp/prev/"
+    cp "$service" "$tmp/prev/unit"
+    if [[ $action == rollback ]]; then
+      [[ -x $backup/tsubasa-tun && -s $backup/unit ]] || { echo '没有升级前备份。'; exit 1; }
+      ask '恢复升级前的服务和程序？连接将中断。' || exit 0
+      cp "$backup/tsubasa-tun" "$backup/unit" "$tmp/"
+    else
+      echo '313.05 需要新版客户端，移除真实 TCP 15301。保留密码、节点名和 UDP 15300。'
+      ask '升级或重新配置？现有连接将中断。' || exit 0
+      choose_transport
+      fetch_release
+      sed -E '/^ExecStart=/ { s/ -tcp-listen :15301( |$)/ /g; s/ -transport (udp|auto)( |$)/ /g; s/ -multi( |$)/ /g; s/ +$//; s/$/ -multi -transport '"$transport"'/; }' "$service" > "$tmp/unit"
+      if grep -q '^ExecStart=.* -tcp-listen' "$tmp/unit"; then echo '检测到自定义 TCP 监听，未修改。'; exit 1; fi
+      if [[ ! -e $backup ]]; then
+        mkdir "$backup"
+        cp "$tmp/prev/tsubasa-tun" "$tmp/prev/unit" "$backup/"
+      fi
+      [[ -x $backup/tsubasa-tun && -s $backup/unit ]] || { echo '请检查备份。'; exit 1; }
+    fi
+    if apply_pair "$tmp"; then
+      echo '服务运行中，UDP 15300 已监听。请在客户端实测。'
+      save_menu || echo '未能保存本地菜单。'
+    else
+      echo '切换失败，恢复操作前的版本。'
+      apply_pair "$tmp/prev" || echo '恢复失败，请检查 systemctl status anonway-tsubasa'
+      exit 1
+    fi
+  )
   install_server() (
     set -e
     [[ $(uname -m) == x86_64 && -f /etc/debian_version ]] || { echo '安装仅支持 Debian / Ubuntu x86_64。'; exit 1; }
     [[ -c /dev/net/tun ]] || { echo '请先在 VPS 面板启用 TUN。'; exit 1; }
     [[ ! -e $service && ! -e $home/password.env && ! -e $home/tsubasa-tun ]] || { echo '检测到已有安装，已保留原服务。选 2 查看链接，选 8 保存菜单。'; exit 1; }
-    echo '将安装 Tsubasa 300.07，启用转发、NAT 和开机自启。'
-    echo '使用 10.9.0.0/24、UDP 15300、TCP 15301，不修改入站防火墙。'
+    echo '将安装 Tsubasa 313.05，启用转发、NAT 和开机自启。'
+    echo '使用 10.9.0.0/24、UDP 15300，上游网关会管理 NAT 和防火墙规则。'
     ask '确认安装？' || exit 0
     read -rp '节点名（英文、数字、点、横线或下划线，默认 HK-Tsubasa） ' label
     label=${label:-HK-Tsubasa}
@@ -97,16 +165,13 @@ aw_menu() {
     apt-get update -qq
     apt-get install -y -qq curl ca-certificates iptables iproute2 openssl qrencode
     udp=$(ss -H -lun 'sport = :15300')
-    tcp=$(ss -H -ltn 'sport = :15301')
-    [[ -z $udp$tcp ]] || { echo '端口已占用。'; exit 1; }
+    choose_transport
+    [[ -z $udp ]] || { echo '端口已占用。'; exit 1; }
     routes=$(ip -4 route show table all match 10.9.0.0/24; ip -4 route show table all root 10.9.0.0/24)
     if grep -qvE '^(default |$)' <<< "$routes"; then echo '隧道网段与已有路由冲突。'; exit 1; fi
     tmp=$(mktemp -d)
     trap 'rm -f -- "$tmp/ts.tgz" "$tmp/tsubasa-tun" "$tmp/unit"; rmdir "$tmp"' EXIT
-    pkg=tsubasa-300.07-linux-amd64
-    curl -fLsS --retry 2 --connect-timeout 10 --max-time 150 -o "$tmp/ts.tgz" "https://github.com/AFK-in-RL/tsubasa/releases/download/v300.07/$pkg.tar.gz"
-    echo "e6cb9208af527d92427e191ebe1df085b7d8a20bbc3aaba981dbc5d6656bd20b  $tmp/ts.tgz" | sha256sum -c -
-    tar -xzf "$tmp/ts.tgz" -C "$tmp" --strip-components=1 "$pkg/tsubasa-tun"
+    fetch_release
     key=$(openssl rand -hex 24)
     install -d -m 700 "$home"
     install -m 755 "$tmp/tsubasa-tun" "$home/tsubasa-tun"
@@ -119,7 +184,7 @@ After=network-online.target
 Wants=network-online.target
 [Service]
 EnvironmentFile=$home/password.env
-ExecStart=$home/tsubasa-tun -mode server -listen :15300 -tcp-listen :15301 -tun-addr 10.9.0.1/24 -gateway -streams
+ExecStart=$home/tsubasa-tun -mode server -listen :15300 -tun-addr 10.9.0.1/24 -gateway -streams -multi -transport $transport
 Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=20s
@@ -146,13 +211,15 @@ UNIT
       1) install_server ;;
       2) node link ;;
       3) node qr ;;
-      4) systemctl --no-pager status "$unit" -n 0; ss -lntu '( sport = :15300 or sport = :15301 )' ;;
+      4) "$home/tsubasa-tun" -version; systemctl --no-pager status "$unit" -n 0; ss -lntu '( sport = :15300 or sport = :15301 )' ;;
       5) if ask '启动或重启服务？现有连接会中断。'; then systemctl restart "$unit"; fi ;;
       6) if ask '停止服务并断开连接？'; then systemctl stop "$unit"; fi ;;
       7) journalctl -u "$unit" --no-pager -n 20 ;;
       8) save_menu ;;
+      9) change_release upgrade ;;
+      10) change_release rollback ;;
       0|q) break ;;
-      *) echo '请输入 0 至 8。' ;;
+      *) echo '请输入 0 至 10。' ;;
     esac
     if (( $? != 0 )); then echo '  操作未完成，请查看上方提示。'; fi
     read -rp '  回车返回菜单 ' _ || break
