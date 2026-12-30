@@ -8,11 +8,11 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Edmine/aw/main/aw)
 
 仅打开菜单不会改动系统。选 1 安装时输入节点名，例如 BAGE。安装成功后直接输入 `aw` 即可再次打开菜单。已用相同路径和服务名部署的机器可以选 8 保存快捷命令，无需重装。选 2 显示链接，选 3 在终端生成二维码。在 NAT 环境中请确认或输入实际公网 IPv4。
 
-旧版用户在每台服务器重新运行上方命令，选 9。升级会中断连接，保留节点名、密码及 UDP 15300，备份原程序与服务单元。选 10 可回滚，回滚后需配套旧版客户端。选 4 可查版本。仅适用于默认 aw 服务。
+旧版用户在每台服务器重新运行上方命令，选 9。升级会中断连接，保留节点名、密码及 UDP 15300，首次升级到此版本时单独备份原程序与服务单元。已启用 FakeTCP 的服务器默认保留原模式。选 10 回滚前会显示备份的程序版本。选 4 可查版本。仅适用于默认 aw 服务。
 
-313.05 与 300/301 不互通，已移除真实 TCP 15301。默认只启用 UDP。可选同时启用 FakeTCP（TCP 15300，需允许该端口及原始套接字权限）。Windows 客户端需管理员和 WinDivert，Android 使用 UDP。多设备建议使用 Streams，IP 包模式请给设备分配不同隧道 IP。
+313.71 兼容 310、312、313 系列（包括 313.05），与 300/301 不互通，已移除真实 TCP 15301。默认只启用 UDP。可选同时启用 FakeTCP（TCP 15300，需允许该端口及原始套接字权限）。Windows 客户端需管理员和 WinDivert，Android 使用 UDP。多设备建议使用 Streams，IP 包模式请给设备分配不同隧道 IP。
 
-安装使用 [Tsubasa v313.05](https://github.com/AFK-in-RL/tsubasa/releases/tag/v313.05) 的官方 Linux amd64 包，验证固定 SHA256，安装必要依赖，使用 UDP 15300、Streams、Multi 和 10.9.0.0/24。网关会配置转发与 NAT，需要 TUN。服务随系统启动，停止后下次开机仍会启动。上游网关会管理 NAT 和防火墙规则，请按需限制访问来源。
+安装使用 [Tsubasa v313.71](https://github.com/AFK-in-RL/tsubasa/releases/tag/v313.71) 的官方 Linux amd64 包，验证固定 SHA256，安装必要依赖，使用 UDP 15300、Streams、Multi 和 10.9.0.0/24。网关会配置转发与 NAT，需要 TUN。服务随系统启动，停止后下次开机仍会启动。上游网关会管理 NAT 和防火墙规则，请按需限制访问来源。
 
 兼容 `anonway-tsubasa.service` 和 `/opt/anonway-tsubasa/password.env`，密码保存在服务器上。链接和二维码都包含完整凭据，避免分享或上传截图。二维码由本机 qrencode 生成。导出的链接默认使用 UDP。
 
