@@ -27,17 +27,20 @@ aw_menu() {
   show_menu() {
     printf '\n%s  AW  /  Tsubasa     %s%s\n' "$cyan" "$state" "$reset"
     printf '  ──────────────────────────────────────\n'
+    local fec_state=关
+    if [[ -f $service ]] && grep -Eq '^ExecStart=.* -fec(=true)?( |$)' "$service"; then fec_state=开; fi
     local installed='未检测到'
     if [[ -x $home/tsubasa-tun && -f $service ]]; then
       installed=$("$home/tsubasa-tun" -version 2>/dev/null | awk '$1=="tsubasa-tun" && $2 ~ /^[0-9]+[.][0-9]+$/ {print $2;exit}') || installed=''
     fi
     printf '  已安装  %-12s  菜单目标  314.67\n' "${installed:-未知}"
-    printf '  UDP 15300    Streams + Multi\n\n'
+    printf '  UDP 15300    Streams + Multi    FEC %s\n\n' "$fec_state"
     printf '  %s1%s  安装服务         %s2%s  显示节点链接\n' "$cyan" "$reset" "$cyan" "$reset"
     printf '  %s3%s  手机扫码         %s4%s  运行状态\n' "$cyan" "$reset" "$cyan" "$reset"
     printf '  5  启动或重启       6  停止服务\n'
     printf '  7  最近日志         8  保存本地命令 aw\n'
     printf '  9  升级 / 切换模式  10 回滚到升级前\n'
+    printf '  11 切换 FEC 纠错（增加流量）\n'
     printf '  0  退出\n  ──────────────────────────────────────\n'
   }
   save_menu() (
@@ -134,7 +137,19 @@ aw_menu() {
     mkdir "$tmp/prev"
     cp "$home/tsubasa-tun" "$tmp/prev/"
     cp "$service" "$tmp/prev/unit"
-    if [[ $action == rollback ]]; then
+    if [[ $action == fec ]]; then
+      "$home/tsubasa-tun" -version | grep -qF 'tsubasa-tun 314.67 ' || { echo '请先选择 9 升级到 314.67。'; exit 1; }
+      if [[ " $current " == *" -fec "* ]]; then
+        ask '关闭 FEC 并重启？请同步关闭客户端的 FEC。' || exit 0
+        sed -E '/^ExecStart=/s/ -fec( |$)/\1/' "$service" > "$tmp/unit"
+      elif [[ $current == *" -fec="* ]]; then
+        echo '检测到手动设置的 FEC 参数，未改动。'; exit 1
+      else
+        ask '开启 FEC 并重启？会额外消耗流量，需在客户端同步开启。' || exit 0
+        sed '/^ExecStart=/s/$/ -fec/' "$service" > "$tmp/unit"
+      fi
+      cp "$tmp/prev/tsubasa-tun" "$tmp/tsubasa-tun"
+    elif [[ $action == rollback ]]; then
       if [[ ! -d $backup && -d $home/before-313.71 ]]; then
         echo '仅找到此前升级的备份，请核对版本。'
         backup="$home/before-313.71"
@@ -242,8 +257,9 @@ UNIT
       8) save_menu ;;
       9) change_release upgrade ;;
       10) change_release rollback ;;
+      11) change_release fec ;;
       0|q) break ;;
-      *) echo '请输入 0 至 10。' ;;
+      *) echo '请输入 0 至 11。' ;;
     esac
     if (( $? != 0 )); then echo '  操作未完成，请查看上方提示。'; fi
     read -rp '  回车返回菜单 ' _ || break
