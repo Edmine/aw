@@ -27,7 +27,12 @@ aw_menu() {
   show_menu() {
     printf '\n%s  AW  /  Tsubasa     %s%s\n' "$cyan" "$state" "$reset"
     printf '  ──────────────────────────────────────\n'
-    printf '  目标  313.71    UDP 15300    Streams + Multi\n\n'
+    local installed='未检测到'
+    if [[ -x $home/tsubasa-tun && -f $service ]]; then
+      installed=$("$home/tsubasa-tun" -version 2>/dev/null | awk '$1=="tsubasa-tun" && $2 ~ /^[0-9]+[.][0-9]+$/ {print $2;exit}') || installed=''
+    fi
+    printf '  已安装  %-12s  菜单目标  314.67\n' "${installed:-未知}"
+    printf '  UDP 15300    Streams + Multi\n\n'
     printf '  %s1%s  安装服务         %s2%s  显示节点链接\n' "$cyan" "$reset" "$cyan" "$reset"
     printf '  %s3%s  手机扫码         %s4%s  运行状态\n' "$cyan" "$reset" "$cyan" "$reset"
     printf '  5  启动或重启       6  停止服务\n'
@@ -85,12 +90,12 @@ aw_menu() {
     fi
   )
   fetch_release() {
-    local pkg=tsubasa-313.71-linux-amd64
-    curl -fLsS --retry 2 --connect-timeout 10 --max-time 150 -o "$tmp/ts.tgz" "https://github.com/AFK-in-RL/tsubasa/releases/download/v313.71/$pkg.tar.gz"
-    echo "475ebd87a81eb9fa998a881c8b62e1ab8045139b97b6f5b88e812655300170de  $tmp/ts.tgz" | sha256sum -c -
+    local pkg=tsubasa-314.67-linux-amd64
+    curl -fLsS --retry 2 --connect-timeout 10 --max-time 150 -o "$tmp/ts.tgz" "https://github.com/AFK-in-RL/tsubasa/releases/download/v314.67/$pkg.tar.gz"
+    echo "a439c6a53f8eefae12d12689581eded398e61914ad8ba9dae3129459c531b96b  $tmp/ts.tgz" | sha256sum -c -
     tar -xzf "$tmp/ts.tgz" -C "$tmp" --strip-components=1 "$pkg/tsubasa-tun"
     chmod 755 "$tmp/tsubasa-tun"
-    "$tmp/tsubasa-tun" -version | grep -F 'tsubasa-tun 313.71 '
+    "$tmp/tsubasa-tun" -version | grep -F 'tsubasa-tun 314.67 '
   }
   choose_transport() {
     transport=udp
@@ -118,7 +123,7 @@ aw_menu() {
   }
   change_release() (
     set -e
-    local tmp transport backup="$home/before-313.71" action=$1 current
+    local tmp transport backup="$home/before-314.67" action=$1 current
     [[ $(uname -m) == x86_64 && -x $home/tsubasa-tun && -f $service && -s $home/password.env ]] || { echo '未识别到现有 aw 服务。'; exit 1; }
     exec 9>"$home/.aw.lock"
     flock -n 9 || { echo '另一项升级正在运行。'; exit 1; }
@@ -130,8 +135,11 @@ aw_menu() {
     cp "$home/tsubasa-tun" "$tmp/prev/"
     cp "$service" "$tmp/prev/unit"
     if [[ $action == rollback ]]; then
-      if [[ ! -d $backup && -d $home/before-313 ]]; then
-        echo '未找到 313.71 的备份，以下为早期安装时的备份，可能需要旧客户端。'
+      if [[ ! -d $backup && -d $home/before-313.71 ]]; then
+        echo '仅找到此前升级的备份，请核对版本。'
+        backup="$home/before-313.71"
+      elif [[ ! -d $backup && -d $home/before-313 ]]; then
+        echo '未找到 314.67 的备份，以下为早期安装时的备份，可能需要旧客户端。'
         backup="$home/before-313"
       fi
       [[ -x $backup/tsubasa-tun && -s $backup/unit ]] || { echo '没有升级前备份。'; exit 1; }
@@ -139,7 +147,10 @@ aw_menu() {
       ask '恢复升级前的服务和程序？连接将中断。' || exit 0
       cp "$backup/tsubasa-tun" "$backup/unit" "$tmp/"
     else
-      echo '313.71 兼容 310、312、313 系列客户端，不支持旧版真实 TCP 15301。保留密码、节点名和 UDP 15300。'
+      echo '314.67 兼容 310、312、313、314 系列客户端，不支持旧版真实 TCP 15301。保留密码、节点名和 UDP 15300。'
+      if "$home/tsubasa-tun" -version 2>/dev/null | grep -qF 'tsubasa-tun 314.67 '; then
+        echo '当前与菜单目标相同。仅需查看状态请取消，选 4。'
+      fi
       ask '升级或重新配置？现有连接将中断。' || exit 0
       if [[ " $current " == *" -transport auto "* ]]; then
         choose_transport auto
@@ -169,7 +180,7 @@ aw_menu() {
     [[ $(uname -m) == x86_64 && -f /etc/debian_version ]] || { echo '安装仅支持 Debian / Ubuntu x86_64。'; exit 1; }
     [[ -c /dev/net/tun ]] || { echo '请先在 VPS 面板启用 TUN。'; exit 1; }
     [[ ! -e $service && ! -e $home/password.env && ! -e $home/tsubasa-tun ]] || { echo '检测到已有安装，已保留原服务。选 2 查看链接，选 8 保存菜单。'; exit 1; }
-    echo '将安装 Tsubasa 313.71，启用转发、NAT 和开机自启。'
+    echo '将安装 Tsubasa 314.67，启用转发、NAT 和开机自启。'
     echo '使用 10.9.0.0/24、UDP 15300，上游网关会管理 NAT 和防火墙规则。'
     ask '确认安装？' || exit 0
     read -rp '节点名（英文、数字、点、横线或下划线，默认 HK-Tsubasa） ' label
